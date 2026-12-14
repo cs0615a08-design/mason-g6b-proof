@@ -1,0 +1,50 @@
+name: Independent public challenge
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 'Fresh random 32-byte hex request identifier (public)'
+        required: true
+        type: string
+      challenge:
+        description: 'Fresh random 32-byte hex challenge (public)'
+        required: true
+        type: string
+permissions: {}
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Compute public challenge response
+        env:
+          REQUEST: ${{ inputs.request }}
+          CHALLENGE: ${{ inputs.challenge }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          request, challenge = os.environ['REQUEST'], os.environ['CHALLENGE']
+          if not all(re.fullmatch('[0-9a-f]{64}', x) for x in (request, challenge)) or request == challenge:
+              raise SystemExit('invalid challenge')
+          run = os.environ['GITHUB_RUN_ID']
+          attempt = os.environ['GITHUB_RUN_ATTEMPT']
+          if not re.fullmatch('[1-9][0-9]{0,19}', run) or attempt != '1':
+              raise SystemExit('invalid run')
+          repo, commit = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA']
+          if not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or not re.fullmatch('[0-9a-f]{40}', commit):
+              raise SystemExit('invalid source')
+          response = hashlib.sha256(b'mason-g6b-p1-v1\x00' + bytes.fromhex(request) + bytes.fromhex(challenge)).hexdigest()
+          proof = dict(schema='mason.g6b.p1.challenge.v1', request=request, challenge=challenge, response=response, repository=repo, commit=commit, run_id=run, attempt=attempt)
+          Path('proof.json').write_bytes(json.dumps(proof, sort_keys=True, separators=(',', ':')).encode('ascii') + b'\n')
+          PY
+      - name: Attest computed result
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6
+        with:
+          subject-path: proof.json
